@@ -12,11 +12,11 @@
       "tintColor": "34C759",
       "versions": [
         {
-          "version": "0.3.66",
-          "buildVersion": "66",
-          "date": "2026-11-26T21:30:44Z",
-          "downloadURL": "https://github.com/Pradaxa/menu-semanal/releases/download/v0.3.66/MenuSemanal.ipa",
-          "size": 1782298,
+          "version": "0.3.69",
+          "buildVersion": "69",
+          "date": "2026-12-02T17:33:15Z",
+          "downloadURL": "https://github.com/Pradaxa/menu-semanal/releases/download/v0.3.69/MenuSemanal.ipa",
+          "size": 1802693,
           "minOSVersion": "17.0"
         }
       ]
