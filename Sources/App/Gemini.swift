@@ -679,7 +679,6 @@ enum Gemini {
             "properties": ["ingredientes": ["type": "ARRAY", "items": ["type": "STRING"], "minItems": 3, "maxItems": 12]],
             "required": ["ingredientes"],
         ]
-        var lastError: Error = GeminiError.connection("La IA no respondió")
         let models = try discoverModels(apiKey)
         let dead = deadModels()
         let cands = diversifiedCandidates(models: models.filter { !dead.contains($0) }, lastGood: lastGoodModel, limit: 6)
