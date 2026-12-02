@@ -353,7 +353,7 @@ enum Gemini {
                     continue
                 }
                 guard let id = row[key] as? String, id != "fuera", let dish = byId[id] else {
-                    return rejected("plato inexistente o no válido: \(String(describing: row[key]).prefix(40))")
+                    return rejected("plato inexistente o no válido: \(((row[key] as? String) ?? "?").prefix(40))")
                 }
                 guard eligible.contains(where: { $0.id == id }) else { return rejected("plato fuera de temporada o no permitido: \(id.prefix(40))") }
                 guard dish.meal == "ambas" || dish.meal == meal else { return rejected("plato en un momento que no le corresponde") }
@@ -390,6 +390,116 @@ enum Gemini {
         return out
     }
 
+
+    // MARK: - Robustez: reintento ante 5xx y modelos que dan 404
+    static let deadUDKey = "gemini.deadModels"
+    static func deadModels() -> Set<String> {
+        let d = (UserDefaults.standard.dictionary(forKey: deadUDKey) as? [String: Double]) ?? [:]
+        let now = Date().timeIntervalSince1970
+        return Set(d.filter { now - $0.value < 7 * 86400 }.keys)
+    }
+    static func markDead(_ model: String) {
+        var d = (UserDefaults.standard.dictionary(forKey: deadUDKey) as? [String: Double]) ?? [:]
+        d[model] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(d, forKey: deadUDKey)
+    }
+    /// Como `call`, pero ante un 5xx (503 "saturado") o un corte de red repite una vez tras una pausa corta
+    static func callResilient(model: String, key: String, prompt: String, schema: [String: Any]? = nil,
+                              timeout: TimeInterval = 45, thinking: Bool = true) throws -> String {
+        do {
+            return try call(model: model, key: key, prompt: prompt, schema: schema, timeout: timeout, thinking: thinking)
+        } catch GeminiError.http(let code, _) where code >= 500 {
+            Thread.sleep(forTimeInterval: 2.5)
+            return try call(model: model, key: key, prompt: prompt, schema: schema, timeout: timeout, thinking: thinking)
+        } catch let u as URLError where u.code == .networkConnectionLost || u.code == .timedOut {
+            Thread.sleep(forTimeInterval: 1.5)
+            return try call(model: model, key: key, prompt: prompt, schema: schema, timeout: timeout, thinking: thinking)
+        }
+    }
+
+    /// Repara un menú casi bueno de la IA: conserva los turnos válidos y rellena los que incumplen
+    /// las reglas (id inventado, plato muy separado, misma categoría...) con platos válidos.
+    static func repairMenu(_ json: [String: Any], dishes: [Dish], weekKey: String, fixed: [Slot], history: [WeekMenu]) -> [Slot]? {
+        guard let rows = json["menu"] as? [[String: Any]], rows.count == 7 else { return nil }
+        let byId = Dictionary(uniqueKeysWithValues: dishes.map { ($0.id, $0) })
+        let eligible = Engine.eligible(dishes, weekKey)
+        let eligibleIds = Set(eligible.map { $0.id })
+        let bias = Engine.mealBias(history)
+        func norm(_ t: String) -> String {
+            t.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        var byName: [String: String] = [:]
+        for d in dishes { byName[norm(d.name)] = d.id; byName[norm(d.id)] = d.id }
+        func fixedSlot(_ day: Int, _ meal: String) -> Slot? { fixed.first { $0.day == day && $0.meal == meal } }
+        func mealOK(_ d: Dish, _ meal: String) -> Bool {
+            (d.meal == "ambas" || d.meal == meal) && !(bias[d.id].map { $0 != meal } ?? false)
+        }
+        var grid: [Int: [String: String]] = [:] // day -> meal -> dishId
+        var holes: [(Int, String)] = []
+        var seenDays = Set<Int>()
+        for row in rows {
+            guard let day = row["day"] as? Int, (0...6).contains(day), !seenDays.contains(day) else { return nil }
+            seenDays.insert(day)
+            for (meal, key) in [("comida", "lunch"), ("cena", "dinner")] {
+                if let f = fixedSlot(day, meal) { grid[day, default: [:]][meal] = f.dishId; continue }
+                var id = row[key] as? String
+                if let i = id, byId[i] == nil, let m = byName[norm(i)] { id = m }
+                if let i = id, let d = byId[i], eligibleIds.contains(i), mealOK(d, meal) {
+                    grid[day, default: [:]][meal] = i
+                } else { holes.append((day, meal)) }
+            }
+        }
+        guard seenDays.count == 7 else { return nil }
+        func order(_ day: Int, _ meal: String) -> Int { day * 2 + (meal == "cena" ? 1 : 0) }
+        func daysOf(_ id: String, excluding: (Int, String)? = nil) -> [Int] {
+            var out: [Int] = []
+            for (dd, m) in grid { for (mm, v) in m where v == id {
+                if let e = excluding, e.0 == dd, e.1 == mm { continue }
+                out.append(dd) } }
+            return out.sorted()
+        }
+        func fitsRules(_ id: String, day: Int, meal: String) -> Bool {
+            guard let d = byId[id] else { return false }
+            if SpecialSlot.isSpecial(id) { return true }
+            let used = daysOf(id, excluding: (day, meal))
+            let fixedCount = fixed.filter { $0.dishId == id }.count
+            if used.count + 1 > max(d.timesPerWeek, fixedCount) { return false }
+            let all = (used + [day]).sorted()
+            for i in 1..<max(all.count, 1) where all[i] - all[i - 1] > 2 { return false }
+            let other = meal == "comida" ? "cena" : "comida"
+            if let oid = grid[day]?[other], let od = byId[oid] {
+                if Set(od.tags).intersection(d.tags).isEmpty == false { return false }
+            }
+            return true
+        }
+        // Quita los turnos válidos por separado pero que rompen reglas entre sí
+        for day in 0..<7 { for meal in ["comida", "cena"] {
+            guard let id = grid[day]?[meal], fixedSlot(day, meal) == nil else { continue }
+            if !fitsRules(id, day: day, meal: meal) { grid[day]?[meal] = nil; holes.append((day, meal)) }
+        } }
+        if holes.count > 8 { return nil }
+        holes.sort { order($0.0, $0.1) < order($1.0, $1.1) }
+        for (day, meal) in holes {
+            let cands = eligible.filter { mealOK($0, meal) && fitsRules($0.id, day: day, meal: meal) }
+            guard let pick = cands.min(by: { a, b in
+                let ua = daysOf(a.id).count, ub = daysOf(b.id).count
+                if ua != ub { return ua < ub }
+                return a.name < b.name
+            }) else { return nil }
+            grid[day, default: [:]][meal] = pick.id
+        }
+        var out: [Slot] = []
+        for day in 0..<7 { for meal in ["comida", "cena"] {
+            guard let id = grid[day]?[meal] else { return nil }
+            out.append(Slot(day: day, meal: meal, dishId: id))
+        } }
+        let rebuilt: [String: Any] = ["menu": (0..<7).map { d in
+            ["day": d, "lunch": grid[d]?["comida"] ?? "", "dinner": grid[d]?["cena"] ?? ""] as [String: Any] }]
+        return validateMenu(rebuilt, dishes: dishes, weekKey: weekKey, fixed: fixed, history: history) != nil ? out : nil
+    }
+
     /// j0: genera un menú con IA gastando las mínimas llamadas posibles:
     /// primero el mejor modelo disponible y, si el límite por minuto salta (429),
     /// espera lo que pida Google y reintenta antes de pasar al siguiente modelo.
@@ -402,7 +512,8 @@ enum Gemini {
             report(0.10, "Consultando los modelos de tu clave…")
         }
         let models = try discoverModels(apiKey)
-        let candidates = diversifiedCandidates(models: models, lastGood: lastGoodModel, limit: 6)
+        let dead = deadModels()
+        let candidates = diversifiedCandidates(models: models.filter { !dead.contains($0) }, lastGood: lastGoodModel, limit: 6)
         let prompt = menuPrompt(dishes: dishes, history: history, learning: learning, weekKey: weekKey, fixed: fixed)
         let maxCalls = 9
         var calls = 0
@@ -429,8 +540,8 @@ enum Gemini {
             // Ante un 400 se simplifica la petición: primero sin esquema, luego sin ajuste de pensamiento
             for _ in 0..<3 {
                 do {
-                    return try call(model: model, key: apiKey, prompt: text,
-                                    schema: useSchema ? menuSchema : nil, timeout: 45, thinking: useThinkingCfg)
+                    return try callResilient(model: model, key: apiKey, prompt: text,
+                                             schema: useSchema ? menuSchema : nil, timeout: 45, thinking: useThinkingCfg)
                 } catch GeminiError.http(let code, _) where code == 400 {
                     if useSchema { useSchema = false }
                     else if useThinkingCfg { useThinkingCfg = false }
@@ -469,6 +580,12 @@ enum Gemini {
                             return WeekMenu(weekKey: weekKey, slots: slots, createdAt: Engine.isoNow(), source: "ia")
                         }
                         why = lastValidationFailure
+                        // Casi bueno: se repara en local solo lo que incumple y se acepta
+                        if let fixedSlots = repairMenu(json, dishes: dishes, weekKey: weekKey, fixed: fixed, history: history) {
+                            lastGoodModel = model
+                            report(1.0, "¡Listo!")
+                            return WeekMenu(weekKey: weekKey, slots: fixedSlots, createdAt: Engine.isoNow(), source: "ia")
+                        }
                     }
                     lastError = GeminiError.invalidJSON(model)
                     outcomes[model] = "respuesta no válida (\(why))"
@@ -500,6 +617,7 @@ enum Gemini {
                 } catch GeminiError.http(let code, _) where code == 404 {
                     lastError = GeminiError.http(code, model)
                     outcomes[model] = "no disponible (404)"
+                    markDead(model)
                     _ = try? discoverModels(apiKey, refresh: true)
                 } catch {
                     lastError = error
@@ -563,19 +681,34 @@ enum Gemini {
         ]
         var lastError: Error = GeminiError.connection("La IA no respondió")
         let models = try discoverModels(apiKey)
-        for model in models.prefix(6) {
+        let dead = deadModels()
+        let cands = diversifiedCandidates(models: models.filter { !dead.contains($0) }, lastGood: lastGoodModel, limit: 6)
+        var outcomes: [String] = []
+        var lastError: Error = GeminiError.connection("La IA no respondió")
+        for model in cands {
             do {
-                let text = try call(model: model, key: apiKey, prompt: prompt, schema: schema)
+                let text = try callResilient(model: model, key: apiKey, prompt: prompt, schema: schema)
                 if let json = parseJSON(text),
                    let raw = json["ingredientes"] as? [String] {
                     let cleaned = cleanIngredients(raw)
-                    if !cleaned.isEmpty { return cleaned }
+                    if !cleaned.isEmpty { lastGoodModel = model; return cleaned }
                 }
+                outcomes.append("\(model): respuesta vacía")
                 lastError = GeminiError.invalidJSON(model)
+            } catch GeminiError.rateLimited(let m, let r, let d) {
+                lastError = GeminiError.rateLimited(m, r, d)
+                break // límite de la clave: insistir con otros modelos solo lo agrava
+            } catch GeminiError.http(let code, _) where code == 404 {
+                markDead(model)
+                outcomes.append("\(model): no disponible (404)")
+                lastError = GeminiError.http(code, model)
             } catch {
                 lastError = error
+                outcomes.append("\(model): \(describe(error))")
             }
         }
+        if case GeminiError.rateLimited = lastError { throw lastError }
+        if !outcomes.isEmpty { throw GeminiError.connection("La IA no respondió (\(outcomes.joined(separator: "; ")))") }
         throw lastError
     }
 
