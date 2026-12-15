@@ -150,6 +150,8 @@ func seasonLabel(_ s: String) -> String {
 struct DishEditorSheet: View {
     let isNew: Bool
     @State var dish: Dish
+    /// Aviso opcional al guardar (p. ej. elegir el plato recién creado para un turno).
+    let onSaved: ((Dish) -> Void)?
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -161,8 +163,9 @@ struct DishEditorSheet: View {
     static let allTags = ["pasta", "legumbre", "ensalada", "huevo", "pollo", "pescado", "marisco", "carne", "verdura", "arroz", "patata"]
     static let seasonOptions = ["all", "primavera", "verano", "otono", "invierno"]
 
-    init(dish: Dish, isNew: Bool) {
+    init(dish: Dish, isNew: Bool, onSaved: ((Dish) -> Void)? = nil) {
         self.isNew = isNew
+        self.onSaved = onSaved
         _dish = State(initialValue: dish)
     }
 
@@ -365,6 +368,7 @@ struct DishEditorSheet: View {
         }
         if d.seasons.isEmpty { d.seasons = ["all"] }
         store.saveDish(d)
+        onSaved?(d)
         dismiss()
     }
 }

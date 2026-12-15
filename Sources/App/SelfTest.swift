@@ -122,6 +122,12 @@ enum SelfTest {
         // 13. Semilla: los 31 platos iniciales
         check("seed-31-dishes", dishes.count == 31)
 
+        // 13b. Navegación de semana (flechas y gesto de deslizar) y slug de plato nuevo
+        check("week-next", Week.add(1, to: "2026-12-14") == "2026-12-21")
+        check("week-prev", Week.add(-1, to: "2026-12-14") == "2026-12-07")
+        check("week-year-rollover", Week.add(1, to: "2026-12-28") == "2027-01-04")
+        check("slug-crear-plato", AppStore.slug("Ñoquis con jamón serrano") == "noquis-con-jamon-serrano")
+
         // 14. App Group: la suite compartida con el widget persiste de verdad.
         // Sin entitlement embebido (IPA sin firmar) UserDefaults(suiteName:) no
         // persiste y el widget se queda sin datos: esta prueba lo detecta.

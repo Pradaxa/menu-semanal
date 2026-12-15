@@ -11,6 +11,7 @@ struct MenuView: View {
     @State private var aiProgress: Double = 0
     @State private var aiStage = ""
     @State private var notice: String?
+    @State private var weekOffset: CGFloat = 0
 
     struct SlotTarget: Identifiable {
         var day: Int
@@ -43,9 +44,11 @@ struct MenuView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .offset(x: weekOffset)
                 .animation(.appSpring, value: resolved.menu.slots)
                 .animation(.appSpring, value: resolved.confirmed)
             }
+            .simultaneousGesture(weekSwipe)
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -61,6 +64,11 @@ struct MenuView: View {
                     aiProgress = 0.45
                     aiStage = "Límite por minuto de Google. Reintento en 12 s…"
                 }
+                if let i = args.firstIndex(of: "-screenshot"), i + 1 < args.count, args[i + 1] == "menu-picker" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        slotPicker = SlotTarget(day: 2, meal: "comida")
+                    }
+                }
             }
             .sheet(item: $slotPicker) { target in
                 SlotPickerSheet(day: target.day, meal: target.meal, weekKey: weekKey)
@@ -75,9 +83,43 @@ struct MenuView: View {
         }
     }
 
+    /// Deslizar a los lados cambia de semana (igual que las flechas).
+    /// Gesto simultáneo con dominancia horizontal: el scroll vertical manda.
+    private var weekSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                let t = value.translation
+                guard abs(t.width) > abs(t.height) else { return }
+                weekOffset = t.width
+            }
+            .onEnded { value in
+                let t = value.translation
+                guard abs(t.width) > abs(t.height), abs(t.width) > 72 else {
+                    if weekOffset != 0 { withAnimation(.appSpring) { weekOffset = 0 } }
+                    return
+                }
+                animateWeek(t.width < 0 ? 1 : -1)
+            }
+    }
+
+    /// Cambia de semana con deslizamiento lateral: la semana visible sale
+    /// hacia el lado del gesto y la nueva entra desde el lado contrario.
+    private func animateWeek(_ dir: Int) {
+        let out: CGFloat = dir > 0 ? -600 : 600
+        withAnimation(.easeIn(duration: 0.16)) {
+            weekOffset = out
+        } completion: {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { store.weekSel = Week.add(dir, to: weekKey) }
+            weekOffset = -out
+            withAnimation(.appSpring) { weekOffset = 0 }
+        }
+    }
+
     private var weekNavigator: some View {
         HStack {
-            Button { store.weekSel = Week.add(-1, to: weekKey) } label: {
+            Button { animateWeek(-1) } label: {
                 Image(systemName: "chevron.left.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana anterior")
@@ -92,7 +134,7 @@ struct MenuView: View {
                 }
             }
             Spacer()
-            Button { store.weekSel = Week.add(1, to: weekKey) } label: {
+            Button { animateWeek(1) } label: {
                 Image(systemName: "chevron.right.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana siguiente")
@@ -309,6 +351,7 @@ struct SlotPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
+    @State private var creating = false
 
     private var menu: WeekMenu { store.resolved(weekKey).menu }
     private var currentSlot: Slot? { menu.slots.first { $0.day == day && $0.meal == meal } }
@@ -334,6 +377,15 @@ struct SlotPickerSheet: View {
                         specialButton(SpecialSlot.sobras, "🥡", "Sobras")
                         specialButton(SpecialSlot.vacio, "✕", "Vacío")
                     }
+                    Button {
+                        creating = true
+                    } label: {
+                        Label("Crear plato nuevo", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.tealScheme(scheme))
+                    .accessibilityIdentifier("crear-plato-desde-selector")
                 }
                 if query.isEmpty && !suggestions.isEmpty {
                     Section("✨ Sugerencias para ti") {
@@ -348,6 +400,13 @@ struct SlotPickerSheet: View {
                 }
             }
             .searchable(text: $query, prompt: "Buscar plato")
+            .sheet(isPresented: $creating) {
+                DishEditorSheet(dish: Dish(id: "", name: query.trimmingCharacters(in: .whitespaces)), isNew: true) { newDish in
+                    store.setSlot(newDish.id, day: day, meal: meal, in: weekKey)
+                    dismiss()
+                }
+                .environmentObject(store)
+            }
             .navigationTitle("\(Week.dayNames[day]) · \(meal == "comida" ? "Comida" : "Cena")")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
