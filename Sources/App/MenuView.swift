@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Tab Menú
 
@@ -12,8 +13,6 @@ struct MenuView: View {
     @State private var aiStage = ""
     @State private var notice: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var weekOffset: CGFloat = 0
-    @State private var movingWeek = false
 
     struct SlotTarget: Identifiable {
         var day: Int
@@ -42,16 +41,16 @@ struct MenuView: View {
                     }
                     ForEach(0..<7, id: \.self) { day in
                         dayCard(day)
+                            .contentTransition(.opacity)
                             .id(day)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
-                .offset(x: weekOffset)
+                .background(WeekSwipeBridge(onChange: changeWeek).allowsHitTesting(false))
                 .animation(.appSpring, value: resolved.menu.slots)
                 .animation(.appSpring, value: resolved.confirmed)
             }
-            .simultaneousGesture(weekSwipe)
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -86,64 +85,25 @@ struct MenuView: View {
         }
     }
 
-    /// Deslizar a los lados cambia de semana (igual que las flechas).
-    /// Gesto simultáneo con dominancia horizontal: el scroll vertical manda.
-    private var weekSwipe: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                let t = value.translation
-                guard !movingWeek, !reduceMotion else { return }
-                weekOffset = abs(t.width) > abs(t.height) * 1.4 ? t.width : 0
-            }
-            .onEnded { value in
-                let t = value.translation
-                guard !movingWeek else { return }
-                guard abs(t.width) > abs(t.height) * 1.4, abs(t.width) > 72 else {
-                    if weekOffset != 0 { withAnimation(.appSpring) { weekOffset = 0 } }
-                    return
-                }
-                animateWeek(t.width < 0 ? 1 : -1)
-            }
-    }
-
-    /// Cambia de semana con deslizamiento lateral: la semana visible sale
-    /// hacia el lado del gesto y la nueva entra desde el lado contrario.
-    private func animateWeek(_ dir: Int) {
-        guard !movingWeek else { return }
-        let next = Week.add(dir, to: weekKey)
-        if reduceMotion {
+    private func changeWeek(_ direction: Int) {
+        let next = Week.add(direction, to: weekKey)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
             store.weekSel = next
-            return
-        }
-        movingWeek = true
-        let out: CGFloat = dir > 0 ? -600 : 600
-        withAnimation(.easeIn(duration: 0.16)) {
-            weekOffset = out
-        } completion: {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                store.weekSel = next
-                weekOffset = -out
-            }
-            withAnimation(.appSpring) { weekOffset = 0 } completion: {
-                movingWeek = false
-            }
         }
     }
 
     private var weekNavigator: some View {
         HStack {
-            Button { animateWeek(-1) } label: {
+            Button { changeWeek(-1) } label: {
                 Image(systemName: "chevron.left.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana anterior")
-            .disabled(movingWeek)
             Spacer()
             VStack(spacing: 2) {
                 Text(Week.label(for: weekKey))
                     .font(.headline)
                     .accessibilityIdentifier("menu-week")
+                    .contentTransition(.opacity)
                 if resolved.confirmed {
                     Label("Confirmado", systemImage: "checkmark.seal.fill")
                         .font(.caption)
@@ -151,11 +111,10 @@ struct MenuView: View {
                 }
             }
             Spacer()
-            Button { animateWeek(1) } label: {
+            Button { changeWeek(1) } label: {
                 Image(systemName: "chevron.right.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana siguiente")
-            .disabled(movingWeek)
         }
         .tint(Color.tealScheme(scheme))
         .padding(.horizontal, 8)
@@ -356,6 +315,79 @@ struct MenuView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("menu-slot-\(day)-\(meal)")
+    }
+}
+
+/// Reconoce solo gestos claramente horizontales en el scroll de Menú.
+/// No desplaza ni desactiva el contenedor; el scroll vertical y los toques
+/// de los botones siguen a cargo de UIKit.
+private struct WeekSwipeBridge: UIViewRepresentable {
+    let onChange: (Int) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.onChange = onChange
+    }
+
+    static func dismantleUIView(_ view: Probe, coordinator: ()) {
+        view.disconnect()
+    }
+
+    final class Probe: UIView, UIGestureRecognizerDelegate {
+        var onChange: ((Int) -> Void)?
+        private weak var scroll: UIScrollView?
+        private lazy var pan: UIPanGestureRecognizer = {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(didPan(_:)))
+            recognizer.delegate = self
+            recognizer.minimumNumberOfTouches = 1
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.cancelsTouchesInView = false
+            return recognizer
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            disconnect()
+            guard window != nil else { return }
+            var candidate = superview
+            while let parent = candidate {
+                if let parentScroll = parent as? UIScrollView {
+                    scroll = parentScroll
+                    parentScroll.addGestureRecognizer(pan)
+                    return
+                }
+                candidate = parent.superview
+            }
+        }
+
+        func disconnect() {
+            scroll?.removeGestureRecognizer(pan)
+            scroll = nil
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y) * 1.4
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other === scroll?.panGestureRecognizer
+        }
+
+        @objc private func didPan(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            let offset = gesture.translation(in: gesture.view)
+            guard abs(offset.x) > 64, abs(offset.x) > abs(offset.y) * 1.4 else { return }
+            onChange?(offset.x < 0 ? 1 : -1)
+        }
     }
 }
 
