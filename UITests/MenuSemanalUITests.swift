@@ -8,35 +8,41 @@ final class MenuSemanalUITests: XCTestCase {
         let week = app.staticTexts["menu-week"]
         XCTAssertTrue(week.waitForExistence(timeout: 10))
         let initial = week.label
+        XCTAssertEqual(initial, weekLabel(offset: 0))
         let scroll = app.scrollViews.firstMatch
         let left = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.45))
         let right = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.45))
         right.press(forDuration: 0.08, thenDragTo: left)
-        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: week)
-        wait(for: [changed], timeout: 5)
-        let next = week.label
-        XCTAssertNotEqual(next, initial)
-        // Verify left means next, against the established previous button.
-        let previous = app.buttons["Semana anterior"]
-        let following = app.buttons["Semana siguiente"]
-        waitUntilEnabled(previous)
-        previous.tap()
-        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", initial), object: week)], timeout: 5)
-        waitUntilEnabled(following)
-        following.tap()
-        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", next), object: week)], timeout: 5)
-        waitUntilEnabled(previous)
+        waitForLabel(weekLabel(offset: 1), on: week)
         left.press(forDuration: 0.08, thenDragTo: right)
-        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", initial), object: week)], timeout: 5)
-        waitUntilEnabled(previous)
+        waitForLabel(initial, on: week)
+
         for _ in 0..<4 { scroll.swipeUp() }
         XCTAssertTrue(app.buttons["menu-slot-6-cena"].isHittable)
         for _ in 0..<4 { scroll.swipeDown() }
         XCTAssertEqual(week.label, initial)
+        // Check the buttons at the top, after scrolling the header back into view.
+        let previous = app.buttons["Semana anterior"]
+        let following = app.buttons["Semana siguiente"]
+        XCTAssertTrue(previous.isHittable && previous.isEnabled)
+        XCTAssertTrue(following.isHittable && following.isEnabled)
+        previous.tap()
+        waitForLabel(weekLabel(offset: -1), on: week)
     }
 
-    private func waitUntilEnabled(_ element: XCUIElement) {
-        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"), object: element)], timeout: 5)
+    private func waitForLabel(_ label: String, on element: XCUIElement) {
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)], timeout: 8)
+    }
+
+    private func weekLabel(offset: Int) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        let monday = calendar.dateInterval(of: .weekOfYear, for: Date())!.start
+        let date = calendar.date(byAdding: .day, value: offset * 7, to: monday)!
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "es_ES")
+        formatter.dateFormat = "d 'de' MMMM"
+        return "Semana del \(formatter.string(from: date))"
     }
 
     func testCancelAndCreateDishFromSelectedSlot() {
