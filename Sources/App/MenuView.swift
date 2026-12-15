@@ -11,12 +11,15 @@ struct MenuView: View {
     @State private var aiProgress: Double = 0
     @State private var aiStage = ""
     @State private var notice: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var weekOffset: CGFloat = 0
+    @State private var movingWeek = false
 
     struct SlotTarget: Identifiable {
         var day: Int
         var meal: String
-        var id: String { "\(day)-\(meal)" }
+        var weekKey: String
+        var id: String { "\(weekKey)-\(day)-\(meal)" }
     }
 
     private var weekKey: String { store.weekSel }
@@ -66,12 +69,12 @@ struct MenuView: View {
                 }
                 if let i = args.firstIndex(of: "-screenshot"), i + 1 < args.count, args[i + 1] == "menu-picker" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        slotPicker = SlotTarget(day: 2, meal: "comida")
+                        slotPicker = SlotTarget(day: 2, meal: "comida", weekKey: weekKey)
                     }
                 }
             }
             .sheet(item: $slotPicker) { target in
-                SlotPickerSheet(day: target.day, meal: target.meal, weekKey: weekKey)
+                SlotPickerSheet(day: target.day, meal: target.meal, weekKey: target.weekKey)
                     .environmentObject(store)
             }
             .alert("Aviso", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
@@ -89,12 +92,13 @@ struct MenuView: View {
         DragGesture(minimumDistance: 24)
             .onChanged { value in
                 let t = value.translation
-                guard abs(t.width) > abs(t.height) else { return }
-                weekOffset = t.width
+                guard !movingWeek, !reduceMotion else { return }
+                weekOffset = abs(t.width) > abs(t.height) * 1.4 ? t.width : 0
             }
             .onEnded { value in
                 let t = value.translation
-                guard abs(t.width) > abs(t.height), abs(t.width) > 72 else {
+                guard !movingWeek else { return }
+                guard abs(t.width) > abs(t.height) * 1.4, abs(t.width) > 72 else {
                     if weekOffset != 0 { withAnimation(.appSpring) { weekOffset = 0 } }
                     return
                 }
@@ -105,15 +109,26 @@ struct MenuView: View {
     /// Cambia de semana con deslizamiento lateral: la semana visible sale
     /// hacia el lado del gesto y la nueva entra desde el lado contrario.
     private func animateWeek(_ dir: Int) {
+        guard !movingWeek else { return }
+        let next = Week.add(dir, to: weekKey)
+        if reduceMotion {
+            store.weekSel = next
+            return
+        }
+        movingWeek = true
         let out: CGFloat = dir > 0 ? -600 : 600
         withAnimation(.easeIn(duration: 0.16)) {
             weekOffset = out
         } completion: {
             var tx = Transaction()
             tx.disablesAnimations = true
-            withTransaction(tx) { store.weekSel = Week.add(dir, to: weekKey) }
-            weekOffset = -out
-            withAnimation(.appSpring) { weekOffset = 0 }
+            withTransaction(tx) {
+                store.weekSel = next
+                weekOffset = -out
+            }
+            withAnimation(.appSpring) { weekOffset = 0 } completion: {
+                movingWeek = false
+            }
         }
     }
 
@@ -123,10 +138,12 @@ struct MenuView: View {
                 Image(systemName: "chevron.left.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana anterior")
+            .disabled(movingWeek)
             Spacer()
             VStack(spacing: 2) {
                 Text(Week.label(for: weekKey))
                     .font(.headline)
+                    .accessibilityIdentifier("menu-week")
                 if resolved.confirmed {
                     Label("Confirmado", systemImage: "checkmark.seal.fill")
                         .font(.caption)
@@ -138,6 +155,7 @@ struct MenuView: View {
                 Image(systemName: "chevron.right.circle.fill").font(.title2)
             }
             .accessibilityLabel("Semana siguiente")
+            .disabled(movingWeek)
         }
         .tint(Color.tealScheme(scheme))
         .padding(.horizontal, 8)
@@ -308,7 +326,7 @@ struct MenuView: View {
     private func slotRow(day: Int, meal: String, label: String, dot: Color) -> some View {
         let slot = resolved.menu.slots.first { $0.day == day && $0.meal == meal }
         return Button {
-            slotPicker = SlotTarget(day: day, meal: meal)
+            slotPicker = SlotTarget(day: day, meal: meal, weekKey: weekKey)
         } label: {
             HStack(spacing: 10) {
                 Circle().fill(dot).frame(width: 9, height: 9)
@@ -337,6 +355,7 @@ struct MenuView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("menu-slot-\(day)-\(meal)")
     }
 }
 
@@ -352,6 +371,7 @@ struct SlotPickerSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
     @State private var creating = false
+    @State private var newSelection: Dish?
 
     private var menu: WeekMenu { store.resolved(weekKey).menu }
     private var currentSlot: Slot? { menu.slots.first { $0.day == day && $0.meal == meal } }
@@ -400,10 +420,9 @@ struct SlotPickerSheet: View {
                 }
             }
             .searchable(text: $query, prompt: "Buscar plato")
-            .sheet(isPresented: $creating) {
+            .sheet(isPresented: $creating, onDismiss: finishCreation) {
                 DishEditorSheet(dish: Dish(id: "", name: query.trimmingCharacters(in: .whitespaces)), isNew: true) { newDish in
-                    store.setSlot(newDish.id, day: day, meal: meal, in: weekKey)
-                    dismiss()
+                    newSelection = newDish
                 }
                 .environmentObject(store)
             }
@@ -423,6 +442,12 @@ struct SlotPickerSheet: View {
                 }
             }
         }
+    }
+
+    private func finishCreation() {
+        guard let newSelection else { return }
+        store.setSlot(newSelection.id, day: day, meal: meal, in: weekKey)
+        dismiss()
     }
 
     private func specialButton(_ id: String, _ emoji: String, _ label: String) -> some View {

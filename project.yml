@@ -46,3 +46,23 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: Entitlements/Widget.entitlements
         CODE_SIGNING_ALLOWED: NO
+  MenuSemanalUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: MenuSemanal
+    settings:
+      base:
+        CODE_SIGNING_ALLOWED: NO
+        TEST_TARGET_NAME: MenuSemanal
+schemes:
+  MenuSemanal:
+    build:
+      targets:
+        MenuSemanal: all
+        MenuSemanalUITests: [test]
+    test:
+      targets:
+        - MenuSemanalUITests

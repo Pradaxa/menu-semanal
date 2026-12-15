@@ -3,7 +3,7 @@ name: build-ios
 on:
   push:
     branches: [main]
-    paths: ['Sources/**', 'Entitlements/**', 'project.yml', '.github/workflows/build.yml']
+    paths: ['Sources/**', 'UITests/**', 'Entitlements/**', 'project.yml', '.github/workflows/build.yml']
   workflow_dispatch:
     inputs:
       publish:
@@ -85,6 +85,16 @@ jobs:
           name: screenshots
           path: shots/
           if-no-files-found: ignore
+
+      - name: Pruebas de los gestos y el selector
+        run: |
+          set -eo pipefail
+          DEVICE=$(xcrun simctl list devices booted -j | jq -er '[.devices[][] | select(.state == "Booted")] | .[0].udid')
+          xcodebuild test -project MenuSemanal.xcodeproj -scheme MenuSemanal \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath build-sim -parallel-testing-enabled NO \
+            -only-testing:MenuSemanalUITests CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath MenuUITests.xcresult
 
       - name: Build IPA (unsigned)
         run: |
